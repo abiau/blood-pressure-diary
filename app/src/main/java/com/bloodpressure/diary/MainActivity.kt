@@ -13,19 +13,16 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -46,12 +43,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (savedInstanceState == null) importSharedPhotos(intent)
         setContent {
-            val colors = if (isSystemInDarkTheme()) {
-                darkColorScheme(primary = Color(0xFF8DD6C6))
-            } else {
-                lightColorScheme(primary = Color(0xFF17695D), background = Color(0xFFF6FAF8))
-            }
-            MaterialTheme(colorScheme = colors) {
+            DiaryTheme {
                 DiaryScreen(diary) { orientation ->
                     if (requestedOrientation != orientation) requestedOrientation = orientation
                 }
@@ -135,7 +127,10 @@ private fun DiaryScreen(model: DiaryModel, setOrientation: (Int) -> Unit) {
         }
     }
 
-    Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { insets ->
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbar) }
+    ) { insets ->
         Box(Modifier.fillMaxSize().padding(insets)) {
             val activeBatch = batch
             if (activeBatch != null) {
@@ -153,67 +148,27 @@ private fun DiaryScreen(model: DiaryModel, setOrientation: (Int) -> Unit) {
                     }
                 )
             } else {
-                Column(
-                    Modifier.fillMaxSize().padding(horizontal = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("血壓日記", style = MaterialTheme.typography.headlineLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(enabled = !busy, onClick = {
-                            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
-                                == PackageManager.PERMISSION_GRANTED
-                            ) {
-                                camera = true
-                            } else {
-                                permission.launch(Manifest.permission.CAMERA)
-                            }
-                        }) { Text("拍攝血壓計") }
-                        OutlinedButton(onClick = manual, enabled = !busy) { Text("手動新增") }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            enabled = !busy,
-                            onClick = { files.launch(arrayOf("image/*")) }
-                        ) { Text("匯入照片") }
-                        OutlinedButton(enabled = !busy, onClick = { trends = true }) {
-                            Text("趨勢圖")
+                HistoryScreen(
+                    history = history,
+                    busy = busy,
+                    filter = filter,
+                    onFilter = { filter = it },
+                    onCamera = {
+                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+                            == PackageManager.PERMISSION_GRANTED
+                        ) {
+                            camera = true
+                        } else {
+                            permission.launch(Manifest.permission.CAMERA)
                         }
-                    }
-                    HistoryHeader(history.size, busy, model::deleteAll)
-                    OutlinedTextField(
-                        value = filter, onValueChange = { filter = it },
-                        label = { Text("依日期查詢（年月日）") },
-                        placeholder = { Text("2026/11/18") },
-                        singleLine = true, modifier = Modifier.fillMaxWidth()
-                    )
-                    val query = filter.trim().replace('-', '/')
-                    val visible = history.filter {
-                        timestamp(it.measuredAt, it.offsetSeconds).substringBefore(' ').contains(query)
-                    }
-                    if (visible.isEmpty()) Text(if (history.isEmpty()) "尚無紀錄" else "查無符合的紀錄")
-                    LazyColumn(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(bottom = 16.dp)
-                    ) {
-                        items(visible, key = { it.id }) { entry ->
-                            ElevatedCard(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                                    Text(timestamp(entry.measuredAt, entry.offsetSeconds))
-                                    Text(
-                                        "${entry.systolic} / ${entry.diastolic} mmHg",
-                                        style = MaterialTheme.typography.headlineSmall
-                                    )
-                                    Text("脈搏 ${entry.pulse} 次／分")
-                                    Row {
-                                        TextButton(enabled = !busy, onClick = { model.edit(entry) }) { Text("修改") }
-                                        TextButton(enabled = !busy, onClick = { deleting = entry }) { Text("刪除") }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                    },
+                    onManual = manual,
+                    onImport = { files.launch(arrayOf("image/*")) },
+                    onTrends = { trends = true },
+                    onEdit = model::edit,
+                    onDelete = { deleting = it },
+                    onDeleteAll = model::deleteAll
+                )
             }
         }
     }
@@ -222,49 +177,16 @@ private fun DiaryScreen(model: DiaryModel, setOrientation: (Int) -> Unit) {
         DraftDialog(entry, busy, model::update, model::save, error, importEdit)
     }
     deleting?.let { entry ->
-        AlertDialog(
+        DiaryDialog(
             onDismissRequest = { deleting = null },
             title = { Text("刪除這筆紀錄？") },
             text = { Text(timestamp(entry.measuredAt, entry.offsetSeconds)) },
             confirmButton = {
-                TextButton(onClick = { model.delete(entry); deleting = null }) { Text("確認刪除") }
+                TextButton(onClick = { model.delete(entry); deleting = null }) {
+                    Text("確認刪除", color = MaterialTheme.colorScheme.error)
+                }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } }
-        )
-    }
-}
-
-@Composable
-private fun HistoryHeader(total: Int, busy: Boolean, onDeleteAll: () -> Unit) {
-    var menuOpen by remember { mutableStateOf(false) }
-    var confirm by rememberSaveable { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("歷史紀錄", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-        Box {
-            TextButton(enabled = total > 0 && !busy, onClick = { menuOpen = true }) { Text("管理") }
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text("刪除全部", color = MaterialTheme.colorScheme.error) },
-                    onClick = {
-                        menuOpen = false
-                        confirm = true
-                    }
-                )
-            }
-        }
-    }
-    if (confirm && total > 0) {
-        AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text("刪除全部歷史紀錄？") },
-            text = { Text("將永久刪除全部 $total 筆紀錄，包含日期篩選未顯示的紀錄。此操作無法復原。") },
-            confirmButton = {
-                TextButton(enabled = !busy, onClick = {
-                    confirm = false
-                    onDeleteAll()
-                }) { Text("刪除全部", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } }
         )
     }
 }
@@ -278,7 +200,7 @@ private fun DraftDialog(
     error: String?,
     photoUri: Uri?
 ) {
-    AlertDialog(
+    DiaryDialog(
         onDismissRequest = { onChange(null) },
         title = {
             Text(when {
@@ -290,9 +212,14 @@ private fun DraftDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (photoUri != null) {
-                    PhotoPreview(photoUri, Modifier.fillMaxWidth().height(185.dp), maxSide = 900)
+                    PhotoPreview(
+                        photoUri,
+                        Modifier.fillMaxWidth().height(185.dp).clip(MaterialTheme.shapes.medium)
+                            .background(MaterialTheme.colorScheme.surfaceContainer),
+                        maxSide = 900
+                    )
                 }
-                Text(timestamp(entry.measuredAt, entry.offsetSeconds))
+                Text(timestamp(entry.measuredAt, entry.offsetSeconds), style = MaterialTheme.typography.labelLarge)
                 entry.photoNote?.let { Text(it) }
                 if (entry.fromPhoto) Text("請核對血壓計；辨識不明的欄位請手動填寫。")
                 NumberField("收縮壓（mmHg）", entry.systolic, !busy) { onChange(entry.copy(systolic = it)) }
@@ -302,7 +229,9 @@ private fun DraftDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onSave, enabled = !busy) { Text(if (photoUri == null) "儲存" else "確認這筆") }
+            Button(onClick = onSave, enabled = !busy, shape = MaterialTheme.shapes.medium) {
+                Text(if (photoUri == null) "儲存" else "確認這筆")
+            }
         },
         dismissButton = { TextButton(onClick = { onChange(null) }, enabled = !busy) { Text("取消") } }
     )
@@ -310,11 +239,13 @@ private fun DraftDialog(
 
 @Composable
 private fun NumberField(label: String, value: String, enabled: Boolean, onChange: (String) -> Unit) {
-    OutlinedTextField(
+    TextField(
         value = value,
         onValueChange = { if (it.length <= 3 && it.all { char -> char in '0'..'9' }) onChange(it) },
         label = { Text(label) },
         enabled = enabled,
+        colors = diaryFieldColors(),
+        shape = MaterialTheme.shapes.medium,
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)

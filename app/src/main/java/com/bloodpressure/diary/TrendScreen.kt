@@ -124,7 +124,8 @@ internal fun TrendScreen(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("量測趨勢", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            Text("量測趨勢", Modifier.weight(1f),
+                style = if (landscape) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium)
             TextButton(onClick = { onOrientationChange(!landscape) }) {
                 Text(if (landscape) "切換直式" else "切換橫式")
             }
@@ -155,18 +156,22 @@ internal fun TrendScreen(
         val selectedIndex = indices.firstOrNull { timeline.entries[it].id == selectedId } ?: -1
         val rangeFormat = remember { DateTimeFormatter.ofPattern("yyyy/MM/dd HH:mm") }
         val rangeLabel = "${rangeFormat.format(timeline.at(window.start))} 至 ${rangeFormat.format(timeline.at(window.end))}"
-        Text(rangeLabel, style = MaterialTheme.typography.bodySmall)
+        Text(rangeLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val scrollableDays = total - window.days
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                onClick = { updateWindow(window.move(total, zoom = 0.5)) },
-                enabled = window.days < total
-            ) { Text("縮小") }
-            TextButton(
-                onClick = { updateWindow(window.move(total, zoom = 2.0)) },
-                enabled = window.days > MinimumVisibleDays
-            ) { Text("放大") }
-            TextButton(onClick = { updateWindow(TrendWindow(0.0, total)) }) { Text("全部") }
+            DiaryPanel(color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Row {
+                    TextButton(
+                        onClick = { updateWindow(window.move(total, zoom = 0.5)) },
+                        enabled = window.days < total
+                    ) { Text("縮小") }
+                    TextButton(
+                        onClick = { updateWindow(window.move(total, zoom = 2.0)) },
+                        enabled = window.days > MinimumVisibleDays
+                    ) { Text("放大") }
+                    TextButton(onClick = { updateWindow(TrendWindow(0.0, total)) }) { Text("全部") }
+                }
+            }
             if (landscape && scrollableDays > 0) {
                 TimeScrollbar(window, scrollableDays, Modifier.weight(1f).padding(horizontal = 8.dp), ::updateWindow)
             } else {
@@ -204,7 +209,7 @@ internal fun TrendScreen(
         )
 
         if (showingDetails) {
-            AlertDialog(
+            DiaryDialog(
                 onDismissRequest = { showingDetails = false },
                 title = { Text("目前範圍的量測明細") },
                 text = {
@@ -223,7 +228,7 @@ internal fun TrendScreen(
         if (selectedGap != null) {
             val before = timeline.entries[selectedGap]
             val after = timeline.entries[selectedGap + 1]
-            AlertDialog(
+            DiaryDialog(
                 onDismissRequest = { gapStartId = null },
                 title = { Text(timeline.gapLabel(selectedGap)) },
                 text = {
@@ -360,8 +365,8 @@ private fun TrendChart(
     val currentOnGapSelect by rememberUpdatedState(onGapSelect)
     val emptyLabel = "此時段無量測紀錄"
 
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    DiaryPanel(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             if (pressureScale) {
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {

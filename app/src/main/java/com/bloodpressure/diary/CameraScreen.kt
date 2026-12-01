@@ -8,10 +8,14 @@ import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -32,7 +36,10 @@ internal fun CameraScreen(
     val scope = rememberCoroutineScope()
     val executor = remember(context) { ContextCompat.getMainExecutor(context) }
     val previewView = remember(context) {
-        PreviewView(context).apply { scaleType = PreviewView.ScaleType.FIT_CENTER }
+        PreviewView(context).apply {
+            scaleType = PreviewView.ScaleType.FIT_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+        }
     }
     var ready by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -68,12 +75,25 @@ internal fun CameraScreen(
 
     BackHandler { onCancel() }
     Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("拍攝血壓計", style = MaterialTheme.typography.headlineMedium)
-        Text(error ?: "請讓三組數字及旁邊的標籤完整入鏡，並避開反光。")
-        AndroidView({ previewView }, Modifier.weight(1f).fillMaxWidth())
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("拍攝血壓計", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+            TextButton(onClick = onCancel) { Text("取消") }
+        }
+        Text(
+            error ?: "讓三組數字及旁邊的標籤完整入鏡，並避開反光。",
+            color = if (error == null) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Box(Modifier.weight(1f).fillMaxWidth().clip(MaterialTheme.shapes.extraLarge).background(Color(0xFF11141D))) {
+            AndroidView(factory = { previewView }, modifier = Modifier.matchParentSize())
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
             Button(
                 enabled = ready && !busy,
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = MaterialTheme.shapes.medium,
                 onClick = {
                     busy = true
                     error = null
@@ -112,9 +132,12 @@ internal fun CameraScreen(
                         }
                     })
                 }
-            ) { Text(if (busy) "辨識中…" else "拍照辨識") }
-            OutlinedButton(onClick = onManual) { Text("手動輸入") }
+            ) {
+                DiaryIcon(DiaryGlyph.Camera, LocalContentColor.current)
+                Spacer(Modifier.width(8.dp))
+                Text(if (busy) "辨識中…" else "拍照辨識")
+            }
+            TextButton(onClick = onManual) { Text("手動輸入") }
         }
-        TextButton(onClick = onCancel) { Text("取消") }
     }
 }

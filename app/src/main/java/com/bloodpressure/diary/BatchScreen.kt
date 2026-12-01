@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -11,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -36,20 +38,29 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
     BackHandler(onBack = close)
 
     Column(
-        Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("批次匯入", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            Text("批次匯入", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
             TextButton(enabled = !busy, onClick = close) { Text("結束匯入") }
         }
-        Text("已處理 ${batch.processed}／${batch.total} 張　已儲存 ${batch.saved} 筆")
-        if (batch.duplicates > 0) Text("已跳過 ${batch.duplicates} 張量測時間重複的照片")
-        if (!finished) {
-            LinearProgressIndicator(
-                progress = { batch.processed.toFloat() / batch.total },
-                modifier = Modifier.fillMaxWidth()
-            )
+        DiaryPanel(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("已處理 ${batch.processed}／${batch.total} 張　已儲存 ${batch.saved} 筆",
+                    style = MaterialTheme.typography.titleMedium)
+                if (batch.duplicates > 0) {
+                    Text("已跳過 ${batch.duplicates} 張量測時間重複的照片",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (!finished) {
+                    LinearProgressIndicator(
+                        progress = { batch.processed.toFloat() / batch.total },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
         }
         if (batch.entries.isNotEmpty()) {
             Text("請對照照片核對。點「核對」可查看原圖與補填數值。", style = MaterialTheme.typography.bodySmall)
@@ -59,22 +70,30 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(batch.entries, key = { it.uri.toString() }) { entry ->
-                OutlinedCard(Modifier.fillMaxWidth()) {
+                DiaryPanel(Modifier.fillMaxWidth()) {
                     Row(
                         Modifier.fillMaxWidth().padding(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (finished && entry.draft != null) {
-                            PhotoPreview(entry.uri, Modifier.size(54.dp).padding(end = 6.dp), maxSide = 144)
+                            PhotoPreview(
+                                entry.uri,
+                                Modifier.size(46.dp).clip(MaterialTheme.shapes.small)
+                                    .background(MaterialTheme.colorScheme.surfaceContainer),
+                                maxSide = 144
+                            )
+                            Spacer(Modifier.width(8.dp))
                         }
                         Column(Modifier.weight(1f)) {
-                            Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleMedium)
                             val draft = entry.draft
                             if (draft == null) {
                                 Text(entry.problem.orEmpty(), color = MaterialTheme.colorScheme.error)
                             } else {
                                 Text(timestamp(draft.measuredAt, draft.offsetSeconds),
-                                    style = MaterialTheme.typography.bodySmall)
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 val sys = draft.systolic.ifEmpty { "—" }
                                 val dia = draft.diastolic.ifEmpty { "—" }
                                 val pulse = draft.pulse.ifEmpty { "—" }
@@ -107,7 +126,8 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
                 TextButton(enabled = !busy && ready > 0, onClick = { model.selectCompleteImports(selected != ready) }) {
                     Text(if (ready > 0 && selected == ready) "取消全選" else "全選完整紀錄")
                 }
-                Button(enabled = !busy && selected > 0, onClick = { confirmSave = true }) {
+                Button(enabled = !busy && selected > 0, onClick = { confirmSave = true },
+                    shape = MaterialTheme.shapes.medium) {
                     Text("儲存 $selected 筆")
                 }
             }
@@ -115,7 +135,7 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
     }
 
     if (confirmSave) {
-        AlertDialog(
+        DiaryDialog(
             onDismissRequest = { confirmSave = false },
             title = { Text("儲存 $selected 筆紀錄？") },
             text = { Text("請確認勾選的數值與原照片相符。") },
@@ -129,7 +149,7 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
         )
     }
     if (confirmClose) {
-        AlertDialog(
+        DiaryDialog(
             onDismissRequest = { confirmClose = false },
             title = { Text("結束這次匯入？") },
             text = { Text("尚未儲存的匯入結果將會清除。") },
