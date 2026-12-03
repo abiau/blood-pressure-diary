@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
                 IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
             else -> emptyList()
         }
-        diary.importPhotos((uris + intent.photoUris()).filter { it.scheme == "content" })
+        diary.receiveSharedPhotos((uris + intent.photoUris()).filter { it.scheme == "content" })
     }
 }
 
@@ -83,19 +83,34 @@ internal fun timestamp(epochMillis: Long, offsetSeconds: Int): String =
 private fun DiaryScreen(model: DiaryModel, setOrientation: (Int) -> Unit) {
     val context = LocalContext.current
     val history by model.history.collectAsStateWithLifecycle()
+    val weightHistory by model.weightHistory.collectAsStateWithLifecycle()
+    val sharedPhotos by model.sharedPhotos.collectAsStateWithLifecycle()
     val draft by model.draft.collectAsStateWithLifecycle()
     val busy by model.busy.collectAsStateWithLifecycle()
     val batch by model.batch.collectAsStateWithLifecycle()
     val importEdit by model.importEdit.collectAsStateWithLifecycle()
+    val backupImport by model.backupImport.collectAsStateWithLifecycle()
+    val backupNotice by model.backupNotice.collectAsStateWithLifecycle()
     val error by model.error.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var camera by rememberSaveable { mutableStateOf(false) }
     var trends by rememberSaveable { mutableStateOf(false) }
     var trendLandscape by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    var filter by rememberSaveable { mutableStateOf("") }
-    var deleting by remember { mutableStateOf<Measurement?>(null) }
-    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), model::importPhotos)
-    val showTrends = trends && batch == null && !camera
+    var kind by rememberSaveable { mutableStateOf(DiaryKind.Pressure) }
+    var pressureFilter by rememberSaveable { mutableStateOf("") }
+    var weightFilter by rememberSaveable { mutableStateOf("") }
+    var backupMenu by rememberSaveable { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<TimedReading?>(null) }
+    val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        model.importPhotos(uris, kind)
+    }
+    val backupDestination = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(BackupMimeType)) {
+        it?.let(model::exportBackup)
+    }
+    val backupSource = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
+        it?.let(model::previewBackup)
+    }
+    val showTrends = trends && batch == null && backupImport == null && !camera
     LaunchedEffect(showTrends, trendLandscape) {
         val orientation = when (trendLandscape.takeIf { showTrends }) {
             true -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
@@ -112,12 +127,12 @@ private fun DiaryScreen(model: DiaryModel, setOrientation: (Int) -> Unit) {
         if (granted) {
             camera = true
         } else {
-            model.start(OffsetDateTime.now())
+            if (kind == DiaryKind.Weight) model.startWeight(OffsetDateTime.now()) else model.start(OffsetDateTime.now())
         }
     }
     val manual = {
         camera = false
-        model.start(OffsetDateTime.now())
+        if (kind == DiaryKind.Weight) model.startWeight(OffsetDateTime.now()) else model.start(OffsetDateTime.now())
     }
 
     LaunchedEffect(error) {
@@ -127,62 +142,158 @@ private fun DiaryScreen(model: DiaryModel, setOrientation: (Int) -> Unit) {
         }
     }
 
+    LaunchedEffect(backupNotice) {
+        backupNotice?.let {
+            snackbar.showSnackbar(it)
+            model.clearBackupNotice()
+        }
+    }
+
+    LaunchedEffect(sharedPhotos) {
+        if (sharedPhotos.isNotEmpty()) {
+            backupMenu = false
+            camera = false
+            closeTrends()
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) }
     ) { insets ->
         Box(Modifier.fillMaxSize().padding(insets)) {
             val activeBatch = batch
-            if (activeBatch != null) {
+            val activeBackup = backupImport
+            if (activeBackup != null) {
+                BackupPreviewScreen(activeBackup, busy, model::selectBackupReading, model::restoreBackup, model::closeBackupImport)
+            } else if (activeBatch != null) {
                 BatchScreen(activeBatch, busy, model)
             } else if (trends) {
                 BackHandler(onBack = closeTrends)
-                TrendScreen(history, trendLandscape, onClose = closeTrends) { trendLandscape = it }
+                val readings = if (kind == DiaryKind.Weight) {
+                    remember(weightHistory) { weightHistory.map { it.trendReading() } }
+                } else {
+                    remember(history) { history.map { it.trendReading() } }
+                }
+                TrendScreen(readings, kind, trendLandscape, onClose = closeTrends) { trendLandscape = it }
             } else if (camera) {
-                CameraScreen(
-                    onCancel = { camera = false },
-                    onManual = manual,
-                    onResult = { takenAt, readings ->
-                        camera = false
-                        model.start(takenAt, readings)
-                    }
-                )
-            } else {
-                HistoryScreen(
-                    history = history,
-                    busy = busy,
-                    filter = filter,
-                    onFilter = { filter = it },
-                    onCamera = {
-                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
-                            == PackageManager.PERMISSION_GRANTED
-                        ) {
-                            camera = true
-                        } else {
-                            permission.launch(Manifest.permission.CAMERA)
+                if (kind == DiaryKind.Weight) {
+                    CameraScreen(
+                        kind, ::recognizeWeightPhoto, WeightRecognition(null),
+                        onCancel = { camera = false },
+                        onManual = manual,
+                        onResult = { takenAt, result ->
+                            camera = false
+                            model.startWeight(takenAt, result)
                         }
-                    },
-                    onManual = manual,
-                    onImport = { files.launch(arrayOf("image/*")) },
-                    onTrends = { trends = true },
-                    onEdit = model::edit,
-                    onDelete = { deleting = it },
-                    onDeleteAll = model::deleteAll
-                )
+                    )
+                } else {
+                    CameraScreen(
+                        kind, ::recognizePhoto, Readings(null, null, null),
+                        onCancel = { camera = false },
+                        onManual = manual,
+                        onResult = { takenAt, readings ->
+                            camera = false
+                            model.start(takenAt, readings)
+                        }
+                    )
+                }
+            } else {
+                val openCamera = {
+                    if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
+                        == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        camera = true
+                    } else {
+                        permission.launch(Manifest.permission.CAMERA)
+                    }
+                }
+                val openFiles = { files.launch(arrayOf("image/*")) }
+                val openTrends = { trends = true }
+                val openBackup = { backupMenu = true }
+                if (kind == DiaryKind.Weight) {
+                    HistoryScreen(
+                        kind, { kind = it }, weightHistory, busy, weightFilter, { weightFilter = it },
+                        openCamera, manual, openFiles, openTrends, openBackup, model::editWeight, { deleting = it },
+                        model::deleteAllWeights,
+                        latestReading = { LatestWeight(it) },
+                        readingRow = { entry, locked, edit, delete -> WeightRow(entry, locked, edit, delete) }
+                    )
+                } else {
+                    HistoryScreen(
+                        kind, { kind = it }, history, busy, pressureFilter, { pressureFilter = it },
+                        openCamera, manual, openFiles, openTrends, openBackup, model::edit, { deleting = it },
+                        model::deleteAll,
+                        latestReading = { LatestReading(it) },
+                        readingRow = { entry, locked, edit, delete -> HistoryRow(entry, locked, edit, delete) }
+                    )
+                }
             }
         }
     }
 
-    draft?.let { entry ->
-        DraftDialog(entry, busy, model::update, model::save, error, importEdit)
+    if (backupMenu) {
+        DiaryDialog(
+            onDismissRequest = { backupMenu = false },
+            title = { Text("備份與還原") },
+            text = {
+                Text("備份包含所有血壓、脈搏和體重紀錄。JSON 檔含個人健康資料，可存至私人 Google Drive，或先下載再搬到新手機。")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    backupMenu = false
+                    backupDestination.launch(backupFileName())
+                }) { Text("匯出備份") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    backupMenu = false
+                    backupSource.launch(arrayOf("*/*"))
+                }) { Text("匯入備份") }
+            }
+        )
     }
+    when (val entry = draft) {
+        is Draft -> DraftDialog(entry, busy, model::update, model::save, error, importEdit)
+        is WeightDraft -> WeightDraftDialog(entry, busy, model::update, model::save, error, importEdit)
+        null -> Unit
+    }
+    if (sharedPhotos.isNotEmpty()) {
+        val importAs: (DiaryKind) -> Unit = { target ->
+            camera = false
+            closeTrends()
+            kind = target
+            model.dismissSharedPhotos()
+            model.importPhotos(sharedPhotos, target)
+        }
+        DiaryDialog(
+            onDismissRequest = model::dismissSharedPhotos,
+            title = { Text("匯入哪一種紀錄？") },
+            text = { Text("已選擇 ${sharedPhotos.size} 張照片。") },
+            confirmButton = {
+                TextButton(onClick = { importAs(DiaryKind.Pressure) }) { Text("血壓") }
+                TextButton(onClick = { importAs(DiaryKind.Weight) }) { Text("體重") }
+            },
+            dismissButton = { TextButton(onClick = model::dismissSharedPhotos) { Text("取消") } }
+        )
+    }
+
     deleting?.let { entry ->
         DiaryDialog(
             onDismissRequest = { deleting = null },
             title = { Text("刪除這筆紀錄？") },
-            text = { Text(timestamp(entry.measuredAt, entry.offsetSeconds)) },
+            text = {
+                val time = timestamp(entry.measuredAt, entry.offsetSeconds)
+                Text(if (entry is WeightMeasurement) "${formatWeight(entry.tenthsKg)} kg\n$time" else time)
+            },
             confirmButton = {
-                TextButton(onClick = { model.delete(entry); deleting = null }) {
+                TextButton(onClick = {
+                    when (entry) {
+                        is WeightMeasurement -> model.deleteWeight(entry)
+                        is Measurement -> model.delete(entry)
+                    }
+                    deleting = null
+                }) {
                     Text("確認刪除", color = MaterialTheme.colorScheme.error)
                 }
             },

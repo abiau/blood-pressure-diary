@@ -37,42 +37,38 @@ internal suspend fun recognizePhoto(image: InputImage): Readings {
         image.bitmapInternal?.let { readDisplay(it, image.rotationDegrees) }
     }
     if (segments?.isComplete == true) return segments
-    val fallback = suspendCoroutine { continuation ->
-        recognizeText(image) { continuation.resume(it) }
-    }
+    val fallback = parseReadings(recognizeText(image))
     return segments?.withFallback(fallback) ?: fallback
 }
 
-private fun recognizeText(image: InputImage, onResult: (Readings) -> Unit) {
-    val empty = Readings(null, null, null)
+internal suspend fun recognizeText(image: InputImage): List<OcrToken> = suspendCoroutine { continuation ->
     val recognizer = try {
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     } catch (_: Exception) {
-        onResult(empty)
-        return
+        continuation.resume(emptyList())
+        return@suspendCoroutine
     }
     val task = try {
         recognizer.process(image)
     } catch (_: Exception) {
         recognizer.close()
-        onResult(empty)
-        return
+        continuation.resume(emptyList())
+        return@suspendCoroutine
     }
     task.addOnCompleteListener { result ->
-        val readings = if (result.isSuccessful) {
-            val tokens = result.result.textBlocks.flatMap { block ->
+        val tokens = if (result.isSuccessful) {
+            result.result.textBlocks.flatMap { block ->
                 block.lines.flatMap { line ->
                     line.elements.mapNotNull { element ->
                         element.boundingBox?.let { OcrToken(element.text, it.left, it.top, it.right, it.bottom) }
                     }
                 }
             }
-            parseReadings(tokens)
         } else {
-            empty
+            emptyList()
         }
         recognizer.close()
-        onResult(readings)
+        continuation.resume(tokens)
     }
 }
 
@@ -88,30 +84,38 @@ internal fun photoName(context: Context, uri: Uri): String? =
     context.contentResolver.column(uri, OpenableColumns.DISPLAY_NAME)
 
 internal fun readPhotoTime(context: Context, uri: Uri, name: String): PhotoTime {
-    val resolver = context.contentResolver
-    val mime = resolver.getType(uri)
-    if (mime !in imageTypes && name.substringAfterLast('.').lowercase(Locale.ROOT) !in extensions) {
-        throw PhotoImportException("請選擇 HEIC 或 JPG 圖檔。")
-    }
-
-    val modified = resolver.column(uri, DocumentsContract.Document.COLUMN_LAST_MODIFIED)?.toLongOrNull()
-        ?.takeIf { it > 0 }
-        ?: resolver.column(uri, MediaStore.MediaColumns.DATE_MODIFIED)?.toLongOrNull()
-            ?.takeIf { it in 1..Long.MAX_VALUE / 1000 }?.times(1000)
-    // 檔案時間優先。檔案提供者未回報時，改讀照片內原始拍攝時間。
-    val exif = if (modified == null) runCatching {
-        resolver.openInputStream(uri)?.use { stream ->
-            val info = ExifInterface(stream)
-            info.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) to info.getAttribute("OffsetTimeOriginal")
-        }
-    }.getOrNull() else null
+    requireSupportedPhoto(context, uri, name)
+    val modified = photoModifiedTime(context, uri)
+    val exif = if (modified == null) readPhotoExif(context, uri) else null
     return resolvePhotoTime(modified, exif?.first, exif?.second, ZoneId.systemDefault())
         ?: throw PhotoImportException("這張照片沒有可用的檔案時間或拍攝時間，請選擇原始圖檔。")
 }
 
-internal fun readPhotoImage(context: Context, uri: Uri): InputImage? =
+internal fun requireSupportedPhoto(context: Context, uri: Uri, name: String) {
+    val mime = context.contentResolver.getType(uri)
+    if (mime !in imageTypes && name.substringAfterLast('.').lowercase(Locale.ROOT) !in extensions) {
+        throw PhotoImportException("請選擇 HEIC 或 JPG 圖檔。")
+    }
+}
+
+internal fun photoModifiedTime(context: Context, uri: Uri): Long? {
+    val resolver = context.contentResolver
+    return resolver.column(uri, DocumentsContract.Document.COLUMN_LAST_MODIFIED)?.toLongOrNull()
+        ?.takeIf { it > 0 }
+        ?: resolver.column(uri, MediaStore.MediaColumns.DATE_MODIFIED)?.toLongOrNull()
+            ?.takeIf { it in 1..Long.MAX_VALUE / 1000 }?.times(1000)
+}
+
+internal fun readPhotoExif(context: Context, uri: Uri): Pair<String?, String?>? = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { stream ->
+        val info = ExifInterface(stream)
+        info.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL) to info.getAttribute("OffsetTimeOriginal")
+    }
+}.getOrNull()
+
+internal fun readPhotoImage(context: Context, uri: Uri, maxSide: Int = 2048): InputImage? =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        decodePhoto(context, uri, 2048)?.let { InputImage.fromBitmap(it, 0) }
+        decodePhoto(context, uri, maxSide)?.let { InputImage.fromBitmap(it, 0) }
     } else {
         runCatching { InputImage.fromFilePath(context, uri) }.getOrNull()
     }
@@ -132,7 +136,7 @@ internal fun decodePhoto(context: Context, uri: Uri, maxSide: Int): Bitmap? = ru
     }
 }.getOrNull()
 
-private val openCvAvailable by lazy {
+internal val openCvAvailable by lazy {
     try {
         OpenCVLoader.initLocal()
     } catch (_: LinkageError) {

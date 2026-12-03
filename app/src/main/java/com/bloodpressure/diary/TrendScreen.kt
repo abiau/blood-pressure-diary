@@ -66,8 +66,22 @@ internal fun elapsedDays(epochMillis: Long, origin: Long): Double =
 internal fun isMeasurementGap(earlier: Long, later: Long): Boolean =
     later - earlier > MaximumConnectedGapMillis
 
+internal data class TrendReading(
+    val reading: TimedReading,
+    val values: List<Int>,
+    val detail: String
+) : TimedReading by reading
+
+internal fun Measurement.trendReading() = TrendReading(
+    this, listOf(systolic, diastolic, pulse),
+    "$systolic／$diastolic mmHg　脈搏 $pulse 次／分"
+)
+
+internal fun WeightMeasurement.trendReading() =
+    TrendReading(this, listOf(tenthsKg), "${formatWeight(tenthsKg)} kg")
+
 private data class TrendTimeline(
-    val entries: List<Measurement>,
+    val entries: List<TrendReading>,
     val zone: ZoneId,
     val origin: Long,
     val offsets: List<Double>,
@@ -87,7 +101,7 @@ private data class TrendTimeline(
     }
 }
 
-private fun createTimeline(history: List<Measurement>): TrendTimeline {
+private fun createTimeline(history: List<TrendReading>): TrendTimeline {
     val zone = ZoneId.systemDefault()
     val entries = history.asReversed()
     val origin = Instant.ofEpochMilli(entries.first().measuredAt)
@@ -98,7 +112,8 @@ private fun createTimeline(history: List<Measurement>): TrendTimeline {
 
 @Composable
 internal fun TrendScreen(
-    history: List<Measurement>,
+    history: List<TrendReading>,
+    kind: DiaryKind,
     desiredLandscape: Boolean?,
     onClose: () -> Unit,
     onOrientationChange: (landscape: Boolean) -> Unit
@@ -124,7 +139,7 @@ internal fun TrendScreen(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("量測趨勢", Modifier.weight(1f),
+            Text(if (kind == DiaryKind.Weight) "體重趨勢" else "量測趨勢", Modifier.weight(1f),
                 style = if (landscape) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium)
             TextButton(onClick = { onOrientationChange(!landscape) }) {
                 Text(if (landscape) "切換直式" else "切換橫式")
@@ -192,21 +207,29 @@ internal fun TrendScreen(
         val transform: (Double, Double) -> Unit = { zoom, pan ->
             updateWindow(currentWindow().move(total, zoom, pan))
         }
-        TrendChart(
-            "血壓（mmHg）", landscape,
-            timeline, window, indices, visibleGaps, selectedIndex,
-            listOf(
-                TrendSeries(Measurement::systolic, pressureHigh, label = "收縮壓"),
-                TrendSeries(Measurement::diastolic, pressureLow, label = "舒張壓", labelBelow = true)
-            ),
-            transform, selectPoint, selectGap, pressureScale = true
-        )
-        TrendChart(
-            "脈搏（次／分）", landscape,
-            timeline, window, indices, visibleGaps, selectedIndex,
-            listOf(TrendSeries(Measurement::pulse, MaterialTheme.colorScheme.primary)),
-            transform, selectPoint, selectGap
-        )
+        if (kind == DiaryKind.Weight) {
+            TrendChart(
+                "體重（kg）", landscape, timeline, window, indices, visibleGaps, selectedIndex,
+                listOf(TrendSeries(0, MaterialTheme.colorScheme.primary)),
+                transform, selectPoint, selectGap, weightScale = true
+            )
+        } else {
+            TrendChart(
+                "血壓（mmHg）", landscape,
+                timeline, window, indices, visibleGaps, selectedIndex,
+                listOf(
+                    TrendSeries(0, pressureHigh, label = "收縮壓"),
+                    TrendSeries(1, pressureLow, label = "舒張壓", labelBelow = true)
+                ),
+                transform, selectPoint, selectGap, pressureScale = true
+            )
+            TrendChart(
+                "脈搏（次／分）", landscape,
+                timeline, window, indices, visibleGaps, selectedIndex,
+                listOf(TrendSeries(2, MaterialTheme.colorScheme.primary)),
+                transform, selectPoint, selectGap
+            )
+        }
 
         if (showingDetails) {
             DiaryDialog(
@@ -271,12 +294,9 @@ private fun Modifier.turnTrendLayout(degrees: Float): Modifier {
     }
 }
 
-private fun readingValues(entry: Measurement): String =
-    "${entry.systolic}／${entry.diastolic} mmHg　脈搏 ${entry.pulse} 次／分"
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReadingDetail(entry: Measurement) {
+private fun ReadingDetail(entry: TrendReading) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             timestamp(entry.measuredAt, entry.offsetSeconds),
@@ -284,16 +304,18 @@ private fun ReadingDetail(entry: Measurement) {
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
             style = MaterialTheme.typography.bodySmall
         )
-        Text(readingValues(entry), modifier = Modifier.alignByBaseline())
+        Text(entry.detail, modifier = Modifier.alignByBaseline())
     }
 }
 
 private data class TrendSeries(
-    val value: (Measurement) -> Int,
+    val column: Int,
     val color: Color,
     val label: String? = null,
     val labelBelow: Boolean = false
-)
+) {
+    fun value(reading: TrendReading) = reading.values[column]
+}
 
 internal fun pressureAxisTicks(minimum: Int, maximum: Int): IntProgression {
     val low = (minimum / 10 - 1).coerceAtLeast(0) * 10
@@ -318,7 +340,8 @@ private fun TrendChart(
     onTransform: (zoom: Double, panFraction: Double) -> Unit,
     onSelect: (Int) -> Unit,
     onGapSelect: (Int) -> Unit,
-    pressureScale: Boolean = false
+    pressureScale: Boolean = false,
+    weightScale: Boolean = false
 ) {
     // 同一段時間內沒有量測時也保留時間軸，方便繼續捲動。
     val plotIndices = remember(timeline, indices, window) {
@@ -336,6 +359,7 @@ private fun TrendChart(
         val step = ((maximum - low + 49) / 40).coerceAtLeast(1) * 10
         (low + step * 4) downTo low step step
     }
+    val formatValue: (Int) -> String = if (weightScale) ::formatWeight else Int::toString
     val low = ticks.last
     val high = ticks.first
     val colors = MaterialTheme.colorScheme
@@ -343,7 +367,7 @@ private fun TrendChart(
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val fontScale = density.fontScale.coerceAtLeast(1f)
-    val axisLeft = with(density) { (34.dp * fontScale).toPx() }
+    val axisLeft = with(density) { ((if (weightScale) 46.dp else 34.dp) * fontScale).toPx() }
     val axisRight = with(density) { (12.dp * fontScale).toPx() }
     val top = with(density) { (20.dp * fontScale).toPx() }
     val bottom = with(density) { (30.dp * fontScale).toPx() }
@@ -434,7 +458,7 @@ private fun TrendChart(
                 for (tick in ticks) {
                     val y = top + height * (high - tick) / (high - low)
                     drawLine(colors.outlineVariant, Offset(axisLeft, y), Offset(axisLeft + width, y))
-                    val number = measurer.measure(tick.toString(), text)
+                    val number = measurer.measure(formatValue(tick), text)
                     drawText(number, colors.onSurfaceVariant,
                         Offset((axisLeft - number.size.width - 5.dp.toPx()).coerceAtLeast(0f), y - number.size.height / 2f))
                 }
@@ -506,7 +530,7 @@ private fun TrendChart(
                     for (line in series) {
                         val value = line.value(timeline.entries[index])
                         val mark = point(index, value, size.width, size.height)
-                        val label = measurer.measure(value.toString(), numericText)
+                        val label = measurer.measure(formatValue(value), numericText)
                         val x = (mark.x - label.size.width / 2f)
                             .coerceIn(axisLeft, (size.width - label.size.width).coerceAtLeast(axisLeft))
                         val y = if (line.labelBelow) mark.y + 4.dp.toPx() else mark.y - label.size.height - 4.dp.toPx()
@@ -523,7 +547,7 @@ private fun TrendChart(
             if (selectedIndex >= 0) {
                 val entry = timeline.entries[selectedIndex]
                 Text(
-                    timestamp(entry.measuredAt, entry.offsetSeconds) + "\n" + readingValues(entry),
+                    timestamp(entry.measuredAt, entry.offsetSeconds) + "\n" + entry.detail,
                     style = MaterialTheme.typography.bodySmall
                 )
             }

@@ -27,9 +27,10 @@ import kotlinx.coroutines.withContext
 internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
     val finished = batch.processed == batch.total
     val selected = batch.entries.count { it.selected }
-    val ready = batch.entries.count { it.draft?.toMeasurement() != null }
+    val ready = batch.entries.count { it.ready }
     var confirmClose by remember { mutableStateOf(false) }
     var confirmSave by remember { mutableStateOf(false) }
+    var confirmUnits by remember { mutableStateOf(false) }
     val close = {
         if (!busy) {
             if (batch.entries.isNotEmpty() || !finished) confirmClose = true else model.closeBatch()
@@ -42,7 +43,10 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("批次匯入", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+            Text(
+                if (batch.kind == DiaryKind.Weight) "匯入體重照片" else "批次匯入",
+                Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium
+            )
             TextButton(enabled = !busy, onClick = close) { Text("結束匯入") }
         }
         DiaryPanel(Modifier.fillMaxWidth()) {
@@ -50,7 +54,9 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
                 Text("已處理 ${batch.processed}／${batch.total} 張　已儲存 ${batch.saved} 筆",
                     style = MaterialTheme.typography.titleMedium)
                 if (batch.duplicates > 0) {
-                    Text("已跳過 ${batch.duplicates} 張量測時間重複的照片",
+                    Text(
+                        if (batch.kind == DiaryKind.Weight) "已略過 ${batch.duplicates} 張時間及體重相同的照片"
+                        else "已跳過 ${batch.duplicates} 張量測時間重複的照片",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall)
                 }
@@ -64,6 +70,9 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
         }
         if (batch.entries.isNotEmpty()) {
             Text("請對照照片核對。點「核對」可查看原圖與補填數值。", style = MaterialTheme.typography.bodySmall)
+        }
+        if (finished && batch.entries.any { (it.draft as? WeightDraft)?.needsUnit != null }) {
+            TextButton(onClick = { confirmUnits = true }, enabled = !busy) { Text("確認這批照片使用 kg") }
         }
         LazyColumn(
             Modifier.weight(1f),
@@ -80,7 +89,8 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
                                 entry.uri,
                                 Modifier.size(46.dp).clip(MaterialTheme.shapes.small)
                                     .background(MaterialTheme.colorScheme.surfaceContainer),
-                                maxSide = 144
+                                maxSide = 144,
+                                description = if (batch.kind == DiaryKind.Weight) "體重計照片" else "血壓計照片"
                             )
                             Spacer(Modifier.width(8.dp))
                         }
@@ -91,24 +101,28 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
                             if (draft == null) {
                                 Text(entry.problem.orEmpty(), color = MaterialTheme.colorScheme.error)
                             } else {
-                                Text(timestamp(draft.measuredAt, draft.offsetSeconds),
-                                    style = MaterialTheme.typography.bodySmall,
+                                Text(draft.timeLabel, style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                val sys = draft.systolic.ifEmpty { "—" }
-                                val dia = draft.diastolic.ifEmpty { "—" }
-                                val pulse = draft.pulse.ifEmpty { "—" }
-                                Text("$sys／$dia mmHg　脈搏 $pulse", style = MaterialTheme.typography.bodyMedium)
-                                if (draft.toMeasurement() == null) {
-                                    Text("待補填或修正", color = MaterialTheme.colorScheme.error,
+                                Text(draft.displayValues, style = MaterialTheme.typography.bodyMedium)
+                                val note = when {
+                                    (draft as? WeightDraft)?.needsUnit != null -> null
+                                    !draft.isValid -> "待補填或修正"
+                                    entry.similar && !entry.reviewed -> "與其他紀錄的時間相近，請核對"
+                                    !entry.ready -> "請確認量測時間"
+                                    else -> null
+                                }
+                                if (note != null) {
+                                    Text(note, color = MaterialTheme.colorScheme.error,
                                         style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                         }
                         if (entry.draft != null) {
-                            TextButton(enabled = !busy, onClick = { model.editImport(entry) }) { Text("核對") }
+                            val canReview = !busy && (finished || batch.kind == DiaryKind.Pressure)
+                            TextButton(enabled = canReview, onClick = { model.editImport(entry) }) { Text("核對") }
                             Checkbox(
                                 checked = entry.selected,
-                                enabled = !busy && entry.draft.toMeasurement() != null,
+                                enabled = canReview && entry.ready,
                                 modifier = Modifier.semantics { contentDescription = "選取 ${entry.name}" },
                                 onCheckedChange = { model.selectImport(entry.uri, it) }
                             )
@@ -132,6 +146,18 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
                 }
             }
         }
+    }
+
+    if (confirmUnits) {
+        DiaryDialog(
+            onDismissRequest = { confirmUnits = false },
+            title = { Text("確認照片以 kg 顯示？") },
+            text = { Text("請確認照片中的體重計使用公斤。確認後會填入已辨識但單位不清楚的數值，供你核對與勾選。") },
+            confirmButton = {
+                TextButton(onClick = { confirmUnits = false; model.confirmWeightUnits() }) { Text("確認使用 kg") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUnits = false }) { Text("取消") } }
+        )
     }
 
     if (confirmSave) {
@@ -160,7 +186,9 @@ internal fun BatchScreen(batch: ImportBatch, busy: Boolean, model: DiaryModel) {
 }
 
 @Composable
-internal fun PhotoPreview(uri: Uri, modifier: Modifier, maxSide: Int) {
+internal fun PhotoPreview(
+    uri: Uri, modifier: Modifier, maxSide: Int, description: String = "血壓計照片"
+) {
     val context = LocalContext.current
     val bitmap by produceState<Bitmap?>(null, uri, maxSide) {
         value = withContext(Dispatchers.IO) { decodePhoto(context, uri, maxSide) }
@@ -170,6 +198,6 @@ internal fun PhotoPreview(uri: Uri, modifier: Modifier, maxSide: Int) {
         Spacer(modifier)
     } else {
         val picture = remember(decoded) { decoded.asImageBitmap() }
-        Image(picture, "血壓計照片", modifier, contentScale = ContentScale.Fit)
+        Image(picture, description, modifier, contentScale = ContentScale.Fit)
     }
 }

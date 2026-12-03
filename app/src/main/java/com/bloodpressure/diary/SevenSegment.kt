@@ -14,7 +14,7 @@ import kotlin.math.roundToInt
 
 private const val DisplaySize = 256
 private val edgeThresholds = listOf(24.0 to 56.0, 12.0 to 32.0, 45.0 to 90.0)
-private val digitsByMask = mapOf(
+internal val digitsByMask = mapOf(
     63 to 0, 6 to 1, 91 to 2, 79 to 3, 102 to 4, 109 to 5,
     125 to 6, 7 to 7, 39 to 7, 127 to 8, 111 to 9
 )

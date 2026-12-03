@@ -19,8 +19,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun HistoryScreen(
-    history: List<Measurement>,
+internal fun <T : TimedReading> HistoryScreen(
+    kind: DiaryKind,
+    onKindChange: (DiaryKind) -> Unit,
+    history: List<T>,
     busy: Boolean,
     filter: String,
     onFilter: (String) -> Unit,
@@ -28,9 +30,12 @@ internal fun HistoryScreen(
     onManual: () -> Unit,
     onImport: () -> Unit,
     onTrends: () -> Unit,
-    onEdit: (Measurement) -> Unit,
-    onDelete: (Measurement) -> Unit,
-    onDeleteAll: () -> Unit
+    onBackup: () -> Unit,
+    onEdit: (T) -> Unit,
+    onDelete: (T) -> Unit,
+    onDeleteAll: () -> Unit,
+    latestReading: @Composable (T) -> Unit,
+    readingRow: @Composable (T, Boolean, (T) -> Unit, (T) -> Unit) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val focus = LocalFocusManager.current
@@ -55,11 +60,22 @@ internal fun HistoryScreen(
                         Text("趨勢圖")
                     }
                 }
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    DiaryKind.entries.forEachIndexed { index, item ->
+                        SegmentedButton(
+                            selected = item == kind,
+                            onClick = { onKindChange(item) },
+                            enabled = !busy,
+                            shape = SegmentedButtonDefaults.itemShape(index, DiaryKind.entries.size),
+                            label = { Text(item.label) }
+                        )
+                    }
+                }
                 Spacer(Modifier.height(14.dp))
             }
             history.firstOrNull()?.let { latest ->
                 item("latest") {
-                    LatestReading(latest)
+                    latestReading(latest)
                     Spacer(Modifier.height(14.dp))
                 }
             }
@@ -72,7 +88,7 @@ internal fun HistoryScreen(
                 ) {
                     DiaryIcon(DiaryGlyph.Camera, LocalContentColor.current)
                     Spacer(Modifier.width(10.dp))
-                    Text("拍攝血壓計")
+                    Text(kind.cameraLabel)
                 }
                 Spacer(Modifier.height(9.dp))
                 DiaryPanel(Modifier.fillMaxWidth()) {
@@ -93,7 +109,7 @@ internal fun HistoryScreen(
                 Spacer(Modifier.height(17.dp))
             }
             item("search") {
-                HistoryHeader(history.size, busy, onDeleteAll)
+                HistoryHeader(kind, history.size, busy, onBackup, onDeleteAll)
                 TextField(
                     value = filter,
                     onValueChange = onFilter,
@@ -115,7 +131,7 @@ internal fun HistoryScreen(
                     Spacer(Modifier.height(14.dp))
                     DiaryPanel(Modifier.fillMaxWidth()) {
                         Text(
-                            if (history.isEmpty()) "尚無量測紀錄" else "查無符合日期的紀錄",
+                            if (history.isEmpty()) "尚無${kind.label}紀錄" else "查無符合日期的紀錄",
                             Modifier.padding(18.dp),
                             color = colors.onSurfaceVariant
                         )
@@ -139,7 +155,7 @@ internal fun HistoryScreen(
                         shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
                     ) {
                         Column {
-                            HistoryRow(entry, busy, onEdit, onDelete)
+                            readingRow(entry, busy, onEdit, onDelete)
                             if (index != entries.lastIndex) {
                                 HorizontalDivider(Modifier.padding(start = 16.dp), color = colors.outlineVariant)
                             }
@@ -152,7 +168,7 @@ internal fun HistoryScreen(
 }
 
 @Composable
-private fun LatestReading(entry: Measurement) {
+internal fun LatestReading(entry: Measurement) {
     val colors = MaterialTheme.colorScheme
     DiaryPanel(Modifier.fillMaxWidth(), color = colors.primaryContainer) {
         Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -178,7 +194,7 @@ private fun LatestReading(entry: Measurement) {
 }
 
 @Composable
-private fun HistoryRow(
+internal fun HistoryRow(
     entry: Measurement,
     busy: Boolean,
     onEdit: (Measurement) -> Unit,
@@ -215,16 +231,24 @@ private fun HistoryRow(
 }
 
 @Composable
-private fun HistoryHeader(total: Int, busy: Boolean, onDeleteAll: () -> Unit) {
+private fun HistoryHeader(kind: DiaryKind, total: Int, busy: Boolean, onBackup: () -> Unit, onDeleteAll: () -> Unit) {
     var menuOpen by remember { mutableStateOf(false) }
     var confirm by rememberSaveable { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("歷史紀錄", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge)
         Box {
-            TextButton(enabled = total > 0 && !busy, onClick = { menuOpen = true }) { Text("管理") }
+            TextButton(enabled = !busy, onClick = { menuOpen = true }) { Text("管理") }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                 DropdownMenuItem(
+                    text = { Text("備份與還原") },
+                    onClick = {
+                        menuOpen = false
+                        onBackup()
+                    }
+                )
+                DropdownMenuItem(
                     text = { Text("刪除全部", color = MaterialTheme.colorScheme.error) },
+                    enabled = total > 0,
                     onClick = {
                         menuOpen = false
                         confirm = true
@@ -236,8 +260,8 @@ private fun HistoryHeader(total: Int, busy: Boolean, onDeleteAll: () -> Unit) {
     if (confirm && total > 0) {
         DiaryDialog(
             onDismissRequest = { confirm = false },
-            title = { Text("刪除全部歷史紀錄？") },
-            text = { Text("將永久刪除全部 $total 筆紀錄，包含日期篩選未顯示的紀錄。此操作無法復原。") },
+            title = { Text("刪除全部${kind.label}紀錄？") },
+            text = { Text("將永久刪除全部 $total 筆${kind.label}紀錄，包含日期篩選未顯示的紀錄。此操作無法復原。") },
             confirmButton = {
                 TextButton(enabled = !busy, onClick = {
                     confirm = false

@@ -26,10 +26,13 @@ import java.time.OffsetDateTime
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun CameraScreen(
+internal fun <T> CameraScreen(
+    kind: DiaryKind,
+    recognize: suspend (InputImage) -> T,
+    emptyReading: T,
     onCancel: () -> Unit,
     onManual: () -> Unit,
-    onResult: (OffsetDateTime, Readings) -> Unit
+    onResult: (OffsetDateTime, T) -> Unit
 ) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -76,11 +79,12 @@ internal fun CameraScreen(
     BackHandler { onCancel() }
     Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("拍攝血壓計", Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+            Text(kind.cameraLabel, Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
             TextButton(onClick = onCancel) { Text("取消") }
         }
         Text(
-            error ?: "讓三組數字及旁邊的標籤完整入鏡，並避開反光。",
+            error ?: if (kind == DiaryKind.Weight) "將體重計螢幕放在畫面中央，讓數字和小數點清楚入鏡。"
+            else "讓三組數字及旁邊的標籤完整入鏡，並避開反光。",
             color = if (error == null) MaterialTheme.colorScheme.onSurfaceVariant
                     else MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodyMedium
@@ -115,8 +119,8 @@ internal fun CameraScreen(
                                 image.close()
                             }
                             scope.launch {
-                                val readings = if (bitmap == null) Readings(null, null, null) else try {
-                                    recognizePhoto(InputImage.fromBitmap(bitmap, rotation))
+                                val readings = if (bitmap == null) emptyReading else try {
+                                    recognize(InputImage.fromBitmap(bitmap, rotation))
                                 } finally {
                                     bitmap.recycle()
                                 }
